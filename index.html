@@ -143,6 +143,8 @@ button,input,select{font:inherit;color:inherit}
     <label class="check"><input type="checkbox" id="speak"> Read replies out loud</label>
     <label class="check"><input type="checkbox" id="keep"> Keep listening after each reply</label>
     <label class="check"><input type="checkbox" id="useGps"> Use my location to pick the starting station</label>
+    <button class="second" id="testVoice" type="button">Test the voice</button>
+    <p class="help" id="voiceNote" aria-live="polite"></p>
     <button class="primary" id="closeSettings" type="button">Done</button>
   </section>
 
@@ -200,8 +202,8 @@ button,input,select{font:inherit;color:inherit}
       </div>
       <p class="warn" id="note" hidden></p>
       <div class="pay">
-        <a class="primary" id="payA" href="#" role="button">Confirm &amp; pay</a>
-        <a class="second" id="payB" href="#" hidden>Use the official WhatsApp bot</a>
+        <a class="primary" id="payA" href="#" role="button" target="_blank" rel="noopener">Confirm &amp; pay</a>
+        <a class="second" id="payB" href="#" target="_blank" rel="noopener" hidden>Use the official WhatsApp bot</a>
         <p class="help" id="payHelp"></p>
       </div>
     </section>
@@ -866,6 +868,23 @@ const Extra = (() => {
     setTimeout(() => { if (!fired && !TTS.speaking && !TTS.pending) fin(); }, 1500);
   }
 
+  // Settings → "Test the voice": speaks one sentence straight from a tap and reports what the phone did with it,
+  // so a silent reply can be traced to the phone (sound off, no voice) or to the mic being on just before.
+  $("testVoice").addEventListener("click",()=>{
+    const note=$("voiceNote");
+    if (!TTS){ note.textContent="This browser has no voice for replies."; return; }
+    stopAll();
+    const u=new SpeechSynthesisUtterance("This is the Aqua Ticket voice. If you can hear me, replies will work.");
+    utter=u; u.lang="en-IN"; if (voice) u.voice=voice;
+    let started=false;
+    u.onstart=()=>{ started=true; note.textContent="Speaking now"+(voice ? " ("+voice.name+")" : "")+"…"; };
+    u.onend=()=>{ note.textContent = started ? "Finished. If you heard nothing, turn the sound up and check the silent switch, then test again." : "The phone ended it without speaking."; };
+    u.onerror=e=>{ note.textContent="The phone did not speak (it said: "+(e && e.error || "unknown")+")."; };
+    note.textContent="Starting…";
+    try{ TTS.cancel(); TTS.speak(u); }catch(err){ note.textContent="The phone did not speak ("+err.message+")."; }
+    setTimeout(()=>{ if (!started && note.textContent==="Starting…") note.textContent="Nothing started after 3 seconds. The phone may not allow this app to speak."; }, 3000);
+  });
+
   // ---------- listening ----------
   // The assistant listens, answers, and listens again until the trip is handed off, the user says "stop",
   // taps the mic, or says nothing twice in a row.
@@ -963,9 +982,14 @@ const Extra = (() => {
     + "Ask when the next train is. Say book to open the payment, or stop when you're done.";
 
   // Hands the trip to ixigo or the WhatsApp bot. Only their page opens; payment happens there, in the user's UPI app.
+  // It tries a new tab first so this app stays open behind it. A browser that refuses a tab opened without a tap
+  // gets the page in this tab instead.
   function go(url, show, words, btn){
     convo=false; setStatus(show);
     speak(words, () => {
+      let w = null;
+      try{ w = window.open(url, "_blank"); }catch{}
+      if (w){ try{ w.opener = null; }catch{} setStatus("Opened in a new tab", "Come back here any time. Your trip is saved."); return; }
       location.assign(url);
       setTimeout(() => { if (!document.hidden && btn){ setStatus("Tap the button to continue"); $(btn).classList.add("nudge"); } }, 4000);
     });
