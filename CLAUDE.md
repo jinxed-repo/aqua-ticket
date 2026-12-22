@@ -1,6 +1,6 @@
 # Aqua Ticket
 
-A one-screen web app for Mumbai Metro Line 3 (the Aqua Line). The user speaks a trip ("two tickets to CSMT", "BKC return", "चर्चगेट वरून घरी", "do log worli se cuffe parade"). The app works out the two stations, the number of tickets and single or return, and shows them on a confirm screen where each part can be corrected. The user then taps one of two pay buttons: ixigo with the trip filled in, or the official WhatsApp ticket bot. Payment happens there, in the user's own UPI app.
+A one-screen web app for Mumbai Metro Line 3 (the Aqua Line). The user speaks a trip ("two tickets to CSMT", "BKC return", "चर्चगेट वरून घरी", "do log worli se cuffe parade"). The app works out the two stations, the number of tickets and single or return, and shows them on a confirm screen where each part can be corrected. The user then taps one of two pay buttons, or says "book": ixigo with the trip filled in, or the official WhatsApp ticket bot. Payment happens there, in the user's own UPI app. The app works as a voice assistant: it reads each reply out loud and keeps listening until the trip is handed off.
 
 **Read `HANDOFF.md` first if it exists.** It has the user's context, what has been decided, what was tested, and the next steps. It is gitignored on purpose, so it stays out of the public repo.
 
@@ -8,7 +8,7 @@ A one-screen web app for Mumbai Metro Line 3 (the Aqua Line). The user speaks a 
 
 - `index.html`: the whole app. Plain HTML, CSS and JS, with no build step and no dependencies.
 - `manifest.webmanifest`, `icon-192.png`, `icon-512.png`: these let the app be added to a phone's home screen.
-- `tests/engine-test.cjs`: run `node tests/engine-test.cjs`. It checks about 65 phrases and the train-time sums, and exits 1 if any is wrong. Pass a phrase as an argument to see how that one phrase is understood. Add a check whenever a real phrase is misunderstood.
+- `tests/engine-test.cjs`: run `node tests/engine-test.cjs`. It checks about 65 trip phrases, about 55 spoken commands, and the train-time sums, and exits 1 if any is wrong. Pass a phrase as an argument to see how that one phrase is understood. Add a check whenever a real phrase is misunderstood.
 
 ## How index.html is organised
 
@@ -22,6 +22,7 @@ A one-screen web app for Mumbai Metro Line 3 (the Aqua Line). The user speaks a 
   - Each station has `lat` (romanised names, landmarks and likely mishearings) and `dev` (Devanagari) aliases. Direction words decide which station is the start and which is the end: se/hun/वरून/पासून/से mean "from", la/tak/ला/पर्यंत mean "to". "home/ghar/घरी" means the user's saved home station.
   - Station names are matched in three passes, in `findMentions`: exact alias, then names that arrived in pieces or spelled out ("sid hi vinayak", "see SMT", "be kay see"), then close spelling or same sound (80% similarity, or an equal `pkey`).
   - `details` reads the ticket count and trip type from the words that are not station names. "return" counts as a ticket type in "two return tickets" and "Dadar return", but not in "return to Dadar" or "return home".
+  - `command(text)` returns `{cmd}` when the whole phrase is a spoken command, otherwise null. Commands: `pay` ("book it", "बुक करा", "yes"), `wa` ("book on WhatsApp"), `trains` ("next train", "train kab hai"), `maps`, `more`/`less` ("one more"), `swap`, `pick` with `i` ("second one", for "Which one?"), `reset` ("start over"), `back` (trip back), `again` (last trip), `repeat`, `help`, `no` ("wait"), `stop`. A phrase is a command only when every word belongs to that command (or is a polite filler like "please") and at least one is a key word, so "book two tickets to Worli" stays a trip. The UI also ignores a command when the phrase names a station.
   - `ixigoUrl(o, d, pc)` and `waUrl()` build the two hand-off links.
 - **`Extra`**, between `/*EXTRA-START*/` and `/*EXTRA-END*/` (the test file loads this block too):
   - station coordinates, used to pick the nearest station from GPS within 1.5 km.
@@ -30,11 +31,15 @@ A one-screen web app for Mumbai Metro Line 3 (the Aqua Line). The user speaks a 
 - **UI**: a talk button, then a ticket card (`#confirm`).
   - It uses the browser's speech recognition (`webkitSpeechRecognition`) when available. Otherwise it shows a text box.
   - `?q=<text>` in the URL skips listening and handles that text directly. The iPhone Shortcut uses this.
-  - The first phrase creates the trip. Anything said or typed while the card is showing changes only the parts that were said ("three tickets", "from Dadar", "make it return").
+  - The first phrase creates the trip. Anything said or typed while the card is showing changes only the parts that were said ("three tickets", "from Dadar", "make it return"). An answer to "Which one?" fills the end that was asked about.
+  - **The assistant loop**: listen → `handle` → speak a reply (`speak`, the browser's `speechSynthesis`, Indian English voice when there is one) → listen again. It stops when the trip is handed off, the user says "stop", taps the mic, the page is hidden, nothing is heard twice in a row, or three phrases in a row are not understood. Speaking and listening never overlap, so the mic does not hear the reply.
+  - "book" (and the other `pay` phrases) hands off by voice: the trip is saved as `aqt.last`, the reply is spoken, then `location.assign` opens ixigo or WhatsApp in the same tab. If nothing has opened after 4 seconds, the pay button is outlined and the status asks for a tap. This opens a page only. It never pays.
+  - iPhones only let a page speak after a tap, so the first tap on the mic also unlocks speech. Every reply is also shown on screen.
+  - Testing the loop without a microphone: a local server can inject a fake `SpeechRecognition` and `speechSynthesis` that play a scripted list of phrases and log what the app says. The last one used was `serve.cjs` plus `fake.js` in the session scratchpad, which is not kept.
   - On the card, From and To are native pickers hidden under the station name, tickets is a stepper, and trip is Single or Return. Nothing opens until the user taps a pay button.
   - Under the stations, a Trains block shows the direction, how often trains come, the last train from that station, and a "See the next train in Google Maps" link. It refreshes every 30 seconds.
   - After a pay button is tapped, the trip is saved as `aqt.last`, and the start screen offers "Trip back" and "Again" chips.
-  - Settings (home station, voice language, auto-listen, use GPS) are kept in `localStorage` under keys starting `aqt.`.
+  - Settings (home station, voice language, auto-listen, read replies out loud, keep listening, use GPS) are kept in `localStorage` under keys starting `aqt.`.
 
 ## Hand-off links
 

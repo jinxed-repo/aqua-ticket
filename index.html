@@ -49,9 +49,13 @@ button,input,select{font:inherit;color:inherit}
 .talk svg{width:64px;height:64px}
 .talk::after{content:"";position:absolute;inset:-12px;border-radius:50%;border:3px solid var(--aqua);opacity:0}
 .talk.on::after{opacity:.6}
+.talk.speak::after{opacity:.5;border-style:dashed}
+.nudge{outline:3px solid var(--aqua);outline-offset:3px}
 @media (prefers-reduced-motion:no-preference){
   .talk.on::after{animation:ring 1.3s ease-out infinite}
+  .talk.speak::after{animation:spin 6s linear infinite}
   @keyframes ring{from{transform:scale(.92);opacity:.7}to{transform:scale(1.18);opacity:0}}
+  @keyframes spin{to{transform:rotate(1turn)}}
 }
 .status{font-family:var(--f-display);font-weight:800;font-size:24px;line-height:1.2;margin:0;text-wrap:balance}
 .said{margin:0;color:var(--muted);font-size:18px;min-height:1.5em;max-width:100%;overflow-wrap:anywhere}
@@ -136,6 +140,8 @@ button,input,select{font:inherit;color:inherit}
       <select id="lang"><option value="en-IN">English (India) – also catches Hinglish</option><option value="hi-IN">हिन्दी</option><option value="mr-IN">मराठी</option></select>
     </label>
     <label class="check"><input type="checkbox" id="autoListen"> Start listening as soon as the app opens</label>
+    <label class="check"><input type="checkbox" id="speak"> Read replies out loud</label>
+    <label class="check"><input type="checkbox" id="keep"> Keep listening after each reply</label>
     <label class="check"><input type="checkbox" id="useGps"> Use my location to pick the starting station</label>
     <button class="primary" id="closeSettings" type="button">Done</button>
   </section>
@@ -541,6 +547,70 @@ const Engine = (() => {
     return res;
   }
 
+  // ---- spoken commands ----
+  // A phrase is a command only when every word in it belongs to that command (or is a polite filler) and at least
+  // one of them is a key word. So "book it" and "बुक करा" pay, but "book two tickets to Worli" is a trip.
+  // The app also checks that no station was named before it acts on a command.
+  const POLITE = setOf(["please","pls","plz","now","then","just","ji","bhai","yaar","kripya","abhi","ab","aata","ata","hey","hi","ok","okay","so","and","uh","um","hmm",
+    "कृपया","अब","आता","जी","भाई","अभी"]);
+  const CMD = [
+    {c:"wa", key:["whatsapp","whatsap","watsapp","whatsup","whats","official","bot","व्हाट्सएप","व्हॉट्सॲप","व्हॉट्सअप","व्हाट्सअप","व्हॉट्सअ‍ॅप"],
+      also:["app","on","via","through","use","the","open","pay","book","with","in","se","karo","kar","ticket","tickets","करा","करो","वर","से","पर"]},
+    {c:"maps", key:["maps","map","google","मॅप","मैप","मॅप्स","गूगल","गुगल"],
+      also:["open","show","see","in","on","the","it","next","train","trains","me","dikhao","kholo","dakhva","ughda","उघडा","दाखवा","दिखाओ","खोलो","मध्ये","में","मेट्रो","metro"]},
+    {c:"help", key:["help","madad","मदत","मदद","commands"], also:["me","i","need","karo","kar","what","can","say","do","you","करा","करो","चाहिए","हवी","pahije","chahiye"],
+      exact:["what can i say","what can you do","what do i say"]},
+    {c:"pick", key:["first","1st","pehla","pehli","pahila","pahili","पहिला","पहिली","पहला","पहली","second","2nd","dusra","doosra","dusri","doosri","दुसरा","दुसरी","दूसरा","दूसरी"],
+      also:["the","one","wala","wali","vala","vali","option","number","वाला","वाली","वाले"]},
+    {c:"more", key:["more","add","extra","aur","plus","increase","badhao","vadhva","और","आणखी","अजून","जास्त","बढ़ाओ","वाढवा"],
+      also:["one","ek","a","an","1","ticket","tickets","person","people","seat","karo","kar","do","एक","तिकीट","टिकट","करा","करो","कर"]},
+    {c:"less", key:["less","fewer","remove","minus","reduce","kam","ghatao","कम","कमी","घटाओ"],
+      also:["one","ek","a","an","1","ticket","tickets","person","people","seat","karo","kar","do","एक","तिकीट","टिकट","करा","करो","कर"]},
+    {c:"swap", key:["swap","reverse","ulta","ulat","ulte","opposite","switch","flip","उलटा","उलट","उल्टा","उलटे"],
+      also:["it","the","stations","station","way","direction","around","round","karo","kar","do","them","both","करा","करो","कर"], exact:["other way round","other way around","the other way"]},
+    {c:"reset", key:["cancel","reset","clear","restart","over","new","radd","naya","navin","रद्द","नवीन","नया","नई","कैंसल","कॅन्सल"],
+      also:["start","trip","ticket","tickets","it","this","all","karo","kar","do","the","a","everything","from","scratch","one","करा","करो","कर","यात्रा","प्रवास"]},
+    {c:"back", key:["back","wapas","vapas","wapis","परत","वापस"],
+      also:["trip","the","going","go","journey","ticket","tickets","jana","jaana","janaa","jaycha","same","way","जायचं","जाना","जाने"]},
+    {c:"again", key:["again","same","previous","pichla","pichhla","pichli","last","पिछला","पिछली","मागचा","मागचं","मागील"],
+      also:["trip","the","as","time","journey","ticket","tickets","one","wala","wali","वाला","वाली","प्रवास","यात्रा"]},
+    {c:"trains", key:["train","trains","timing","timings","time","times","schedule","frequency","often","next","gaadi","gadi","agli","pudhchi","kab","kadhi","kevha",
+      "ट्रेन","ट्रेनें","गाडी","गाड्या","वेळ","समय","टाइम","टायमिंग","पुढची","पुढील","अगली","कब","कधी","केव्हा"],
+      also:["is","the","when","what","how","s","whens","whats","does","do","come","comes","coming","leave","leaves","leaving","departure","from","here","there","a","at",
+      "metro","ki","ka","ke","hai","aayegi","aaegi","ayegi","aati","milegi","kitni","kitne","baje","der","me","mein","are","any","first","last","pehli","aakhri","akhri",
+      "shevatchi","pahili","of","till","until","runs","run","running","aahe","ahe","आहे","है","की","का","के","येईल","आएगी","मेट्रो","कितने","किती","वाजता","बजे",
+      "शेवटची","पहिली","आखिरी","पहली"]},
+    {c:"repeat", key:["repeat","pardon","sorry","what","kya","dobara","punha","phir","say","huh","पुन्हा","दोबारा","क्या","काय","फिर"],
+      also:["said","that","it","again","you","did","come","once","bolo","sanga","sang","se","bola","was","can","could","kaha","ekda","सांगा","सांग","बोलो","से","बोला","कहा","एकदा"],
+      exact:["one more time"]},
+    {c:"stop", key:["stop","bas","enough","quiet","chup","ruko","ruk","thamba","thamb","bye","goodbye","thanks","thank","dhanyavad","dhanyawad","shukriya","exit","quit","close",
+      "बस","रुको","थांबा","थांब","धन्यवाद","शुक्रिया","चुप"],
+      also:["listening","it","that","s","all","you","karo","kar","do","for","the","mic","very","much","jao","ja","hai","करा","करो","कर","है","आहे","जा","जाओ"],
+      exact:["that s all","thats all","never mind","nevermind","im done","i am done","no thanks","no thank you","nothing","nothing else"]},
+    {c:"no", key:["no","nope","nahi","nahin","nai","nako","wait","hold","नाही","नहीं","नको","नही"],
+      also:["not","yet","karo","kar","a","minute","second","sec","bit","on","ek","min","thoda","थोडा","एक","मिनिट","मिनट"], exact:["not","not yet"]},
+    {c:"pay", key:["pay","book","confirm","proceed","buy","checkout","purchase","payment","yes","yeah","yep","yup","haan","han","haa","ho","hoy",
+      "बुक","पे","कन्फर्म","पेमेंट","हो","हां","हाँ","होय"],
+      also:["it","karo","kar","do","de","dijiye","go","ahead","the","ticket","tickets","make","lets","let","us","s","me","for","right","away","hai","that","correct","sure",
+      "fine","good","all","set","chalo","chala","theek","thik","online","upi","phonepe","with","using","via","through","ixigo","on","in","pe","paise","paisa","bhara","bharo",
+      "karna","है","आहे","करा","करो","कर","करून","टाक","टाका","द्या","दे","दो","तिकीट","टिकट","तिकिट","पैसे","भरा","करना","चलो","चला","ठीक"],
+      exact:["go ahead","lets go","let s go","do it","go for it","all good","sounds good","that s right","thats right","correct","perfect"]},
+  ].map(x => ({c:x.c, key:setOf(x.key), ok:setOf([...x.key, ...(x.also||[])]), exact:new Set((x.exact||[]).map(norm))}));
+  const ORD = mapOf({first:0,"1st":0,pehla:0,pehli:0,pahila:0,pahili:0,"पहिला":0,"पहिली":0,"पहला":0,"पहली":0,
+    second:1,"2nd":1,dusra:1,doosra:1,dusri:1,doosri:1,"दुसरा":1,"दुसरी":1,"दूसरा":1,"दूसरी":1});
+  // Returns {cmd} (pay, wa, maps, help, more, less, swap, reset, back, again, trains, repeat, stop, no), {cmd:"pick", i}, or null.
+  function command(text){
+    const w = norm(text).split(" ").filter(x => x && !POLITE.has(x));
+    if (!w.length) return null;
+    const p = w.join(" ");
+    for (const k of CMD){
+      if (!k.exact.has(p) && !(w.every(x => k.ok.has(x)) && w.some(x => k.key.has(x)))) continue;
+      if (k.c==="pick") return {cmd:"pick", i:ORD.get(w.find(x => ORD.has(x)))};
+      return {cmd:k.c};
+    }
+    return null;
+  }
+
   function ixigoUrl(o,d,pc){
     const p = new URLSearchParams({cCode:"std:022", rb:"preFill"});
     if (o && S[o].q) p.set("origin", S[o].q);
@@ -552,7 +622,7 @@ const Engine = (() => {
   const WA_NUMBER = "919873016836";
   const waUrl = () => "https://wa.me/" + WA_NUMBER + "?text=Hi";
 
-  return {S, norm, findMentions, interpret, ixigoUrl, waUrl};
+  return {S, norm, findMentions, interpret, command, ixigoUrl, waUrl};
 })();
 /*ENGINE-END*/
 
@@ -608,6 +678,7 @@ const Extra = (() => {
   const cfg = {
     home: store.get("home",null), lang: store.get("lang","en-IN"),
     autoListen: store.get("autoListen",true), useGps: store.get("useGps",true),
+    speak: store.get("speak",true), keep: store.get("keep",true),
   };
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const HINT = "“2 tickets to CSMT” · “BKC return” · “चर्चगेट वरून घरी”";
@@ -619,9 +690,9 @@ const Extra = (() => {
   }
   fill($("home"),"Choose your home station"); fill($("cFrom"),"Choose station"); fill($("cTo"),"Choose station");
   $("home").value=cfg.home||""; $("lang").value=cfg.lang;
-  $("autoListen").checked=cfg.autoListen; $("useGps").checked=cfg.useGps;
+  for (const k of ["autoListen","useGps","speak","keep"]) $(k).checked=cfg[k];
   for (const k of ["home","lang"]) $(k).addEventListener("change",()=>{cfg[k]=k==="home"?(+$(k).value||null):$(k).value;store.set(k,cfg[k]);});
-  for (const k of ["autoListen","useGps"]) $(k).addEventListener("change",()=>{cfg[k]=$(k).checked;store.set(k,cfg[k]);if(k==="useGps"&&cfg.useGps)locate();});
+  for (const k of ["autoListen","useGps","speak","keep"]) $(k).addEventListener("change",()=>{cfg[k]=$(k).checked;store.set(k,cfg[k]);if(k==="useGps"&&cfg.useGps)locate();});
   const toggleSettings = open => { $("settings").hidden=!open; $("stage").hidden=open; $("gear").setAttribute("aria-expanded",open); };
   $("gear").addEventListener("click",()=>toggleSettings($("settings").hidden));
   $("closeSettings").addEventListener("click",()=>toggleSettings(false));
@@ -654,13 +725,13 @@ const Extra = (() => {
       b.addEventListener("click",()=>onPick(id)); box.appendChild(b);
     }
   }
-  function pick(k, id){
+  function choose(k, id){
     const other = k==="o" ? "d" : "o";
     trip[k]=id; trip.ask=null;
     if (k==="o") trip.fromGps=false;
     if (trip[other]===id) trip[other] = (k==="d" && cfg.home && cfg.home!==id) ? cfg.home : null;
-    render();
   }
+  const pick = (k, id) => { choose(k, id); render(); };
   function quick(){
     const box=$("quick"); box.textContent="";
     const last=store.get("last",null);
@@ -768,53 +839,215 @@ const Extra = (() => {
     store.set("last",{o:trip.o,d:trip.d,pc:trip.pc,ret:trip.ret,t:Date.now()});
   });
 
-  // ---------- speech ----------
-  let rec=null, listening=false;
-  function listen(){
-    if (!SR){ $("typer").hidden=false; $("typed").focus(); setStatus("Voice isn’t available in this browser","Type below, or tap the mic on your keyboard."); return; }
-    if (listening){ rec && rec.stop(); return; }
-    locate();
-    rec = new SR(); rec.lang=cfg.lang; rec.interimResults=true; rec.maxAlternatives=3; rec.continuous=false;
-    let finalAlts=null;
-    rec.onstart=()=>{listening=true;talk.classList.add("on");talk.setAttribute("aria-label","Stop listening");setStatus("Listening…", trip ? "Say what to change" : "Say your trip");};
-    rec.onresult=e=>{
-      const r=e.results[e.results.length-1];
-      said.textContent="“"+r[0].transcript+"”";
-      if (r.isFinal) finalAlts=[...r].map(a=>a.transcript);
-    };
-    rec.onerror=e=>{
-      if (e.error==="not-allowed"||e.error==="service-not-allowed") setStatus("Microphone is blocked","Allow the microphone for this app, then tap the button.");
-      else if (e.error==="no-speech") setStatus("Didn’t hear anything","Tap and try again.");
-      else if (e.error!=="aborted") setStatus("Couldn’t listen just now","Tap and try again. ("+e.error+")");
-    };
-    rec.onend=()=>{
-      listening=false;talk.classList.remove("on");talk.setAttribute("aria-label","Tap to talk");
-      if (finalAlts) handle(finalAlts); else if (trip && status.textContent==="Listening…") render();
-    };
-    try{ rec.start(); }catch(err){ render(); }
+  // ---------- talking back ----------
+  // Replies are read out with the phone's own voice. iPhones only let a page speak after a tap, so a tap on the mic
+  // also "unlocks" speech. Every reply is shown on screen too, so nothing is lost if the voice stays silent.
+  const TTS = "speechSynthesis" in window ? window.speechSynthesis : null;
+  let voice=null, sayId=0, speaking=false, lastSaid="", utter=null;
+  function pickVoice(){ const vs=TTS.getVoices(); voice = vs.find(v=>/^en[-_]IN$/i.test(v.lang)) || vs.find(v=>/^en[-_]GB$/i.test(v.lang)) || vs.find(v=>/^en/i.test(v.lang)) || null; }
+  if (TTS){ try{ pickVoice(); TTS.addEventListener("voiceschanged", pickVoice); }catch{} }
+  function unlockTts(){ if (TTS && cfg.speak){ try{ const u=new SpeechSynthesisUtterance(" "); u.volume=0; TTS.speak(u); }catch{} } }
+  // Speaks, then calls `then` — unless the user stopped everything in the meantime.
+  function speak(text, then){
+    const my = ++sayId;
+    lastSaid = text || lastSaid;
+    const done = () => { if (my!==sayId) return; speaking=false; talk.classList.remove("speak"); if (then) then(); };
+    if (!cfg.speak || !TTS || !text){ setTimeout(done, 0); return; }
+    try{ TTS.cancel(); }catch{}
+    const u = utter = new SpeechSynthesisUtterance(text);   // kept in a variable so the browser does not drop it mid-sentence
+    u.lang = "en-IN"; if (voice) u.voice = voice;
+    let fired = false;
+    const fin = () => { if (fired) return; fired = true; clearTimeout(guard); done(); };
+    const guard = setTimeout(fin, 2500 + text.length*85);     // in case the browser never says it has finished
+    u.onend = fin; u.onerror = fin;
+    speaking = true; talk.classList.add("speak");
+    try{ TTS.speak(u); }catch{ fin(); }
+    // A browser that refuses to speak (no tap yet) may stay silent without saying so; don't make the user wait.
+    setTimeout(() => { if (!fired && !TTS.speaking && !TTS.pending) fin(); }, 1500);
   }
-  talk.addEventListener("click",listen);
+
+  // ---------- listening ----------
+  // The assistant listens, answers, and listens again until the trip is handed off, the user says "stop",
+  // taps the mic, or says nothing twice in a row.
+  let rec=null, listening=false, convo=false, misses=0, confused=0, recGen=0;
+  function stopAll(){
+    convo=false; recGen++; sayId++;
+    if (rec) try{ rec.abort(); }catch{}
+    if (TTS) try{ TTS.cancel(); }catch{}
+    listening=false; speaking=false; talk.classList.remove("on","speak"); talk.setAttribute("aria-label","Tap to talk");
+  }
+  function startTalking(){ unlockTts(); convo=!!cfg.keep; misses=0; confused=0; listen(false); }
+  function next(){ if (convo && !document.hidden) setTimeout(()=>{ if (convo && !listening && !speaking) listen(true); }, 250); }
+  function idleNote(t){ if (trip){ render(); said.textContent=t; } else setStatus("Tap and say your trip", t); }
+
+  function listen(auto){
+    if (!SR){ $("typer").hidden=false; $("typed").focus(); setStatus("Voice isn’t available in this browser","Type below, or tap the mic on your keyboard."); return; }
+    if (listening) return;
+    locate();
+    const gen = ++recGen;
+    const r = rec = new SR(); r.lang=cfg.lang; r.interimResults=true; r.maxAlternatives=3; r.continuous=false;
+    let finalAlts=null, failed=null;
+    r.onstart=()=>{
+      if (gen!==recGen) return;
+      listening=true; talk.classList.add("on"); talk.setAttribute("aria-label","Stop listening");
+      if (!trip) setStatus("Listening…","Say your trip"); else said.textContent="Listening…";
+    };
+    r.onresult=e=>{
+      if (gen!==recGen) return;
+      const x=e.results[e.results.length-1];
+      said.textContent="“"+x[0].transcript+"”";
+      if (x.isFinal) finalAlts=[...x].map(a=>a.transcript);
+    };
+    r.onerror=e=>{ failed=e.error; };
+    r.onend=()=>{
+      if (gen!==recGen) return;
+      listening=false; talk.classList.remove("on"); talk.setAttribute("aria-label","Tap to talk");
+      if (finalAlts){ misses=0; handle(finalAlts); return; }
+      if (failed==="not-allowed" || failed==="service-not-allowed"){
+        convo=false;
+        // A phone may want a fresh tap before it listens again; a first refusal means the microphone is blocked.
+        if (auto) idleNote("Tap the mic to keep talking.");
+        else setStatus("Microphone is blocked","Allow the microphone for this app, then tap the button.");
+        return;
+      }
+      if (failed && failed!=="no-speech" && failed!=="aborted"){ convo=false; setStatus("Couldn’t listen just now","Tap and try again. ("+failed+")"); return; }
+      if (convo && ++misses<2){ next(); return; }
+      convo=false; misses=0;
+      if (trip) idleNote("Stopped listening. Tap the mic to talk.");
+      else setStatus("Didn’t hear anything","Tap and try again.");
+    };
+    try{ r.start(); }catch(err){ convo=false; listening=false; render(); }
+  }
+  talk.addEventListener("click",()=>{
+    if (listening || speaking || convo){ stopAll(); idleNote("Stopped. Tap the mic to talk."); }
+    else startTalking();
+  });
+  document.addEventListener("visibilitychange",()=>{ if (document.hidden && (listening || speaking || convo)) stopAll(); });
+  window.addEventListener("pagehide", stopAll);
   $("typeInstead").addEventListener("click",()=>{ $("typer").hidden=false; $("typed").focus(); });
-  $("typer").addEventListener("submit",e=>{e.preventDefault(); const v=$("typed").value.trim(); if(v){ $("typed").value=""; handle([v]); } $("typed").blur();});
+  $("typer").addEventListener("submit",e=>{e.preventDefault(); const v=$("typed").value.trim(); if(v){ $("typed").value=""; if (listening) stopAll(); handle([v]); } $("typed").blur();});
+
+  // ---------- what the assistant says ----------
+  const tix = n => n===1 ? "1 ticket" : n+" tickets";
+  function trainSay(long){
+    const {o,d} = trip, t = Extra.trains(o,d,new Date()), ab = t.exact ? "" : "about ";
+    const gap = t.gap[0]===t.gap[1] ? String(t.gap[0]) : t.gap[0]+" to "+t.gap[1];
+    if (t.state==="before") return `The first train from here is ${ab}${clockText(t.first)}.` + (long ? ` After that, a train about every ${gap} minutes.` : "");
+    if (t.state==="closed") return `There are no more trains tonight. The first train tomorrow is ${ab}${clockText(t.first)}.`;
+    if (t.state==="ending") return (t.left<1 ? "The last train is due about now." : `The last train from here is in ${ab}${t.left} minutes.`)
+      + (long ? ` Be on the platform by ${ab}${clockText(t.last)}.` : "");
+    return `A train about every ${gap} minutes.` + (long ? ` Trains towards ${S[t.towards].short}. The ride to ${S[d].short} takes about ${t.ride} minutes,`
+      + ` and the last train from here is ${ab}${clockText(t.last)}. Say open maps to see the next train in Google Maps.` : "");
+  }
+  function summary(first){
+    if (!trip) return {show:"Where are you going?", say:"Where are you going?"};
+    const {o,d,ask} = trip;
+    if (ask){ const [a,b]=ask.ids; return {show:"Which one?", say:`Which one: ${S[a].short}, or ${S[b].short}? You can say first or second.`}; }
+    if (!d) return {show:"Where to?", say:"Where are you going?"};
+    if (!o) return {show:"Where are you starting?", say:"Where are you starting from?"};
+    if (o===d) return {show:"Choose two different stations", say:"From and To are the same station. Where are you going?"};
+    let s = (trip.over ? "One booking can have up to 6 tickets. " : "") + `${tix(trip.pc)}, ${S[o].short} to ${S[d].short}${trip.ret ? ", return" : ""}. ` + trainSay(false);
+    if (o===4 || d===4) s += " On ixigo, pick the Marol Naka with the Aqua Line badge.";
+    s += !convo ? " Check it, then tap Confirm and pay." : first ? " Say book when you're ready, or tell me what to change." : " Say book when ready.";
+    return {show: convo ? "Say “book” when ready" : "Check and pay", say:s};
+  }
+  // Shows the short text, speaks the long one, then listens again if the conversation is still on.
+  function answer(say, show){ if (show) setStatus(show); speak(say, next); }
+  const sayTrip = first => { const m=summary(first); answer(m.say, m.show); };
+  function notUnderstood(heard, show, say){
+    setStatus(show, "Heard “"+heard+"”");
+    if (++confused>=3){ convo=false; speak("I'll stop listening for now. Tap the mic when you're ready."); said.textContent += " · Tap the mic to talk."; return; }
+    speak(say, next);
+  }
+  const HELP = "Say a trip, like two tickets to CSMT. Then change any part: three tickets, from Dadar, make it return, or swap. "
+    + "Ask when the next train is. Say book to open the payment, or stop when you're done.";
+
+  // Hands the trip to ixigo or the WhatsApp bot. Only their page opens; payment happens there, in the user's UPI app.
+  function go(url, show, words, btn){
+    convo=false; setStatus(show);
+    speak(words, () => {
+      location.assign(url);
+      setTimeout(() => { if (!document.hidden && btn){ setStatus("Tap the button to continue"); $(btn).classList.add("nudge"); } }, 4000);
+    });
+  }
+  function handOff(via){
+    if (!tripOk()) return sayTrip(false);
+    const {o,d,pc,ret} = trip;
+    store.set("last",{o,d,pc,ret,t:Date.now()});
+    if (via==="wa") return go(waUrl(), "Opening WhatsApp…", "Opening the official WhatsApp bot. Pick the stations again on its page.", "payB");
+    go(ixigoUrl(o,d,pc), "Opening ixigo…", `Opening ixigo for ${tix(pc)}, ${S[o].short} to ${S[d].short}.`
+      + (ret ? " ixigo sells one-way tickets only, so the trip back is saved here." : "") + " Tap Proceed to Pay there.", "payA");
+  }
+  function act(c, heard){
+    confused=0;
+    if (trip) trip.heard = heard;
+    if (c.cmd!=="repeat") said.textContent = "Heard “"+heard+"”";
+    const needTrip = () => trip ? sayTrip(false) : answer("Tell me your trip first. Where are you going?", "Where are you going?");
+    switch (c.cmd){
+      case "pay": return handOff("ixigo");
+      case "wa": return handOff("wa");
+      case "maps":
+        if (!tripOk()) return needTrip();
+        return go(Extra.mapsUrl(trip.o,trip.d), "Opening Google Maps…", "Opening Google Maps for the next train.", null);
+      case "trains": return tripOk() ? answer(trainSay(true)) : needTrip();
+      case "more": case "less": {
+        if (!trip) return needTrip();
+        const was = trip.pc;
+        trip.pc = Math.max(1, Math.min(6, trip.pc + (c.cmd==="more" ? 1 : -1))); trip.over=false; render();
+        if (trip.pc===was) return answer(c.cmd==="more" ? "Six is the most for one booking." : "One ticket is the least.");
+        return sayTrip(false);
+      }
+      case "swap":
+        if (!trip) return needTrip();
+        [trip.o,trip.d]=[trip.d,trip.o]; trip.fromGps=false;
+        if (trip.ask) trip.ask={role:trip.ask.role==="dest"?"origin":"dest", ids:trip.ask.ids};
+        render(); return sayTrip(false);
+      case "pick":
+        if (!trip || !trip.ask) return answer("There's nothing to choose right now.");
+        choose(trip.ask.role==="origin" ? "o" : "d", trip.ask.ids[c.i]); render(); return sayTrip(false);
+      case "reset": trip=null; render(); return answer("Okay, cleared. Where are you going?", "Where are you going?");
+      case "again": case "back": {
+        if (c.cmd==="again" && trip) return answer(lastSaid || summary(false).say);
+        const last = store.get("last",null), back = c.cmd==="back";
+        const src = back && trip && trip.o && trip.d ? trip : last;
+        if (!src || !S[src.o] || !S[src.d]) return answer("I don't have a last trip yet. Where are you going?", "Where are you going?");
+        trip = {o: back ? src.d : src.o, d: back ? src.o : src.d, pc: src.pc||1, ret: back ? false : !!src.ret, ask:null, fromGps:false, over:false, heard};
+        render(); return sayTrip(true);
+      }
+      case "repeat": return answer(lastSaid || summary(false).say);
+      case "help": return answer(HELP, "Say a trip, then “book”");
+      case "no": return answer(trip ? "Okay. Tell me what to change, or say book when you're ready." : "Okay. Where are you going?");
+      case "stop": convo=false; idleNote("Stopped listening. Tap the mic to talk."); return speak("Okay.");
+    }
+  }
 
   // ---------- understanding ----------
   // A first phrase makes a trip. Anything said while a trip is on screen changes only the parts that were said.
+  // A whole phrase like "book it", "one more" or "next train" is a command, as long as it names no station.
   async function handle(alts){
     if (gpsPending){ setStatus("Finding your nearest station…"); await waitGps(); }
     const start = here ? here.id : cfg.home;
+    const ctx = {home:cfg.home, origin:start, dest:null};
+    let cmd = Engine.command(alts[0]);
+    if (cmd && !interpret(alts[0],ctx).ok) return act(cmd, alts[0]);
     let r=null, used=alts[0];
-    for (const a of alts){ const x=interpret(a,{home:cfg.home,origin:start,dest:null}); if (!r || x.score>r.score){ r=x; used=a; } }
+    for (const a of alts){ const x=interpret(a,ctx); if (!r || x.score>r.score){ r=x; used=a; } }
     const nothing = !r.ok && r.count==null && r.ret===null;
+    if (nothing) for (const a of alts.slice(1)) if ((cmd = Engine.command(a)) && !interpret(a,ctx).ok) return act(cmd, a);
+    const fresh = !trip;
     if (!trip){
-      if (nothing){ setStatus("I didn’t catch a station","Heard “"+alts[0]+"”. Tap and say it again."); return; }
+      if (nothing) return notUnderstood(alts[0], "I didn’t catch a station", "Sorry, I didn't catch a station. Where are you going?");
       trip = {o:null,d:null,pc:1,ret:false,ask:null,fromGps:false,over:false,heard:used};
       if (r.ok){
         trip.o=r.origin; trip.d=r.dest; trip.ask=r.ask;
         trip.fromGps = !!(here && !r.said.o && r.origin===here.id && r.origin!==cfg.home);
       } else trip.o = start||null;
     } else {
-      if (nothing){ setStatus("Nothing changed","Heard “"+alts[0]+"”. Say a station, a number of tickets, or “return”."); return; }
-      if (r.ok){
+      if (nothing) return notUnderstood(alts[0], "Nothing changed", "Sorry, I didn't catch that. Say a station, a number of tickets, or book.");
+      // An answer to "Which one?" fills the end that was asked about, whichever way it was said.
+      const named = r.ok && !(r.said.o && r.said.d) ? (r.said.o ? r.origin : r.dest) : null;
+      if (trip.ask && named && trip.ask.ids.includes(named)) choose(trip.ask.role==="origin" ? "o" : "d", named);
+      else if (r.ok){
         if (r.said.o && r.said.d){ trip.o=r.origin; trip.d=r.dest; trip.ask=r.ask; trip.fromGps=false; }
         else if (r.said.o){
           trip.o=r.origin; trip.fromGps=false;
@@ -830,7 +1063,9 @@ const Extra = (() => {
     }
     if (r.count!=null){ trip.pc=r.count; trip.over=r.over; }
     if (r.ret!==null) trip.ret=r.ret;
+    confused=0;
     render();
+    sayTrip(fresh);
   }
 
   // ---------- start ----------
@@ -838,8 +1073,8 @@ const Extra = (() => {
   if (cfg.useGps) locate();
   render();
   if (!cfg.home && !q){ toggleSettings(true); $("home").focus(); }
-  else if (q) handle([q]);
-  else if (SR && cfg.autoListen) listen();
+  else if (q){ convo = !!(SR && cfg.keep && cfg.autoListen); handle([q]); }
+  else if (SR && cfg.autoListen) startTalking();
   else if (!SR) $("typer").hidden=false;
 })();
 </script>

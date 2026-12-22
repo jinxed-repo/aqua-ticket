@@ -108,6 +108,43 @@ for (const [p, want] of cases) {
   if (errs.length) bad++;
   console.log((errs.length ? 'FAIL ' : 'ok   ') + JSON.stringify(p).padEnd(42), show(r) + (errs.length ? '\n       ^ ' + errs.join('; ') : ''));
 }
+// ---- spoken commands ----
+// A whole phrase that is a command and names no station. [phrase, command, pick index]
+const cmdCases = [
+  ['book', 'pay'], ['book it', 'pay'], ['pay now', 'pay'], ['confirm', 'pay'], ['yes', 'pay'], ['haan book karo', 'pay'],
+  ['बुक करा', 'pay'], ['हो', 'pay'], ['go ahead', 'pay'], ['ok book the tickets', 'pay'],
+  ['book on WhatsApp', 'wa'], ['WhatsApp', 'wa'],
+  ['when is the next train', 'trains'], ['next train', 'trains'], ['train kab hai', 'trains'], ['last train', 'trains'],
+  ['पुढची गाडी कधी आहे', 'trains'], ["what's the timing", 'trains'],
+  ['open maps', 'maps'], ['show it in Google Maps', 'maps'],
+  ['one more', 'more'], ['add one ticket', 'more'], ['ek aur', 'more'], ['one less', 'less'], ['remove one', 'less'],
+  ['swap', 'swap'], ['reverse it', 'swap'], ['ulta karo', 'swap'], ['other way round', 'swap'],
+  ['start over', 'reset'], ['cancel', 'reset'], ['new trip', 'reset'], ['रद्द करा', 'reset'],
+  ['trip back', 'back'], ['going back', 'back'],
+  ['same again', 'again'], ['last trip', 'again'],
+  ['repeat', 'repeat'], ['say that again', 'repeat'], ['what did you say', 'repeat'], ['phir se bolo', 'repeat'],
+  ['stop', 'stop'], ['stop listening', 'stop'], ["that's all", 'stop'], ['thank you', 'stop'], ['bas', 'stop'],
+  ['no', 'no'], ['wait', 'no'], ['not now', 'no'],
+  ['help', 'help'], ['what can I say', 'help'],
+  ['first one', 'pick', 0], ['the second one', 'pick', 1], ['दुसरा', 'pick', 1],
+];
+// Trips and changes must never be taken as commands.
+const notCmd = [...cases.map(c => c[0]), 'two tickets and pay', 'one ticket', 'make it return', 'three tickets', 'from dadar', 'book three tickets for worli', 'back home'];
+console.log('');
+for (const [p, want, i] of cmdCases) {
+  const c = E.command(p), r = E.interpret(p, ctx);
+  const errs = [];
+  if (!c || c.cmd !== want) errs.push(`command ${c && c.cmd}, wanted ${want}`);
+  if (i !== undefined && (!c || c.i !== i)) errs.push(`picks ${c && c.i}, wanted ${i}`);
+  if (r.ok) errs.push(`also found a station: ${show(r)}`);
+  if (errs.length) bad++;
+  console.log((errs.length ? 'FAIL ' : 'ok   ') + JSON.stringify(p).padEnd(42), 'command ' + (c ? c.cmd + (c.i !== undefined ? ' ' + c.i : '') : '-') + (errs.length ? '\n       ^ ' + errs.join('; ') : ''));
+}
+let cmdBad = 0;
+for (const p of notCmd) { const c = E.command(p); if (c) { cmdBad++; console.log('FAIL ' + JSON.stringify(p).padEnd(42), 'taken as command ' + c.cmd); } }
+if (cmdBad) bad++;
+console.log((cmdBad ? 'FAIL ' : 'ok   ') + `none of the ${notCmd.length} trip phrases is taken as a command`);
+
 // ---- train times (the Extra block) ----
 // Only the first and last train at the two ends of the line are published, so the checks on other stations use ranges.
 const xsrc = html.slice(html.indexOf('/*EXTRA-START*/'), html.indexOf('/*EXTRA-END*/'));
@@ -143,6 +180,6 @@ for (const [label, fn] of timeCases) {
 }
 { const t = T(19, 10, '2026-11-12T12:00'); console.log(`     (home to BKC works out as: first ${hm(t.first)}, last ${hm(t.last)}, ride ${t.ride} min)`); }
 
-const total = cases.length + timeCases.length;
+const total = cases.length + cmdCases.length + 1 + timeCases.length;
 console.log(`\n${total - bad} of ${total} checks passed`);
 process.exit(bad ? 1 : 0);
