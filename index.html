@@ -140,8 +140,9 @@ button,input,select{font:inherit;color:inherit}
       <select id="lang"><option value="en-IN">English (India) – also catches Hinglish</option><option value="hi-IN">हिन्दी</option><option value="mr-IN">मराठी</option></select>
     </label>
     <label class="check"><input type="checkbox" id="autoListen"> Start listening as soon as the app opens</label>
-    <label class="check"><input type="checkbox" id="speak"> Read replies out loud</label>
-    <label class="check"><input type="checkbox" id="keep"> Keep listening after each reply</label>
+    <label class="check"><input type="checkbox" id="talkBack"> Read replies out loud</label>
+    <label class="check"><input type="checkbox" id="handsFree"> Hands-free: listen again after each reply</label>
+    <p class="sub">These two are off at first. With them on, the iPhone mic stopped hearing reliably, so each turn starts with a tap on the mic.</p>
     <label class="check"><input type="checkbox" id="useGps"> Use my location to pick the starting station</label>
     <button class="second" id="testVoice" type="button">Test the voice</button>
     <p class="help" id="voiceNote" aria-live="polite"></p>
@@ -680,7 +681,8 @@ const Extra = (() => {
   const cfg = {
     home: store.get("home",null), lang: store.get("lang","en-IN"),
     autoListen: store.get("autoListen",true), useGps: store.get("useGps",true),
-    speak: store.get("speak",true), keep: store.get("keep",true),
+    // New names, so phones that had the old always-on settings start with them off.
+    talkBack: store.get("talkBack",false), handsFree: store.get("handsFree",false),
   };
   const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
   const HINT = "“2 tickets to CSMT” · “BKC return” · “चर्चगेट वरून घरी”";
@@ -692,9 +694,9 @@ const Extra = (() => {
   }
   fill($("home"),"Choose your home station"); fill($("cFrom"),"Choose station"); fill($("cTo"),"Choose station");
   $("home").value=cfg.home||""; $("lang").value=cfg.lang;
-  for (const k of ["autoListen","useGps","speak","keep"]) $(k).checked=cfg[k];
+  for (const k of ["autoListen","useGps","talkBack","handsFree"]) $(k).checked=cfg[k];
   for (const k of ["home","lang"]) $(k).addEventListener("change",()=>{cfg[k]=k==="home"?(+$(k).value||null):$(k).value;store.set(k,cfg[k]);});
-  for (const k of ["autoListen","useGps","speak","keep"]) $(k).addEventListener("change",()=>{cfg[k]=$(k).checked;store.set(k,cfg[k]);if(k==="useGps"&&cfg.useGps)locate();});
+  for (const k of ["autoListen","useGps","talkBack","handsFree"]) $(k).addEventListener("change",()=>{cfg[k]=$(k).checked;store.set(k,cfg[k]);if(k==="useGps"&&cfg.useGps)locate();});
   const toggleSettings = open => { $("settings").hidden=!open; $("stage").hidden=open; $("gear").setAttribute("aria-expanded",open); };
   $("gear").addEventListener("click",()=>toggleSettings($("settings").hidden));
   $("closeSettings").addEventListener("click",()=>toggleSettings(false));
@@ -848,13 +850,13 @@ const Extra = (() => {
   let voice=null, sayId=0, speaking=false, lastSaid="", utter=null;
   function pickVoice(){ const vs=TTS.getVoices(); voice = vs.find(v=>/^en[-_]IN$/i.test(v.lang)) || vs.find(v=>/^en[-_]GB$/i.test(v.lang)) || vs.find(v=>/^en/i.test(v.lang)) || null; }
   if (TTS){ try{ pickVoice(); TTS.addEventListener("voiceschanged", pickVoice); }catch{} }
-  function unlockTts(){ if (TTS && cfg.speak){ try{ const u=new SpeechSynthesisUtterance(" "); u.volume=0; TTS.speak(u); }catch{} } }
+  function unlockTts(){ if (TTS && cfg.talkBack){ try{ const u=new SpeechSynthesisUtterance(" "); u.volume=0; TTS.speak(u); }catch{} } }
   // Speaks, then calls `then` — unless the user stopped everything in the meantime.
   function speak(text, then){
     const my = ++sayId;
     lastSaid = text || lastSaid;
     const done = () => { if (my!==sayId) return; speaking=false; talk.classList.remove("speak"); if (then) then(); };
-    if (!cfg.speak || !TTS || !text){ setTimeout(done, 0); return; }
+    if (!cfg.talkBack || !TTS || !text){ setTimeout(done, 0); return; }
     try{ TTS.cancel(); }catch{}
     const u = utter = new SpeechSynthesisUtterance(text);   // kept in a variable so the browser does not drop it mid-sentence
     u.lang = "en-IN"; if (voice) u.voice = voice;
@@ -895,33 +897,54 @@ const Extra = (() => {
     if (TTS) try{ TTS.cancel(); }catch{}
     listening=false; speaking=false; talk.classList.remove("on","speak"); talk.setAttribute("aria-label","Tap to talk");
   }
-  function startTalking(){ unlockTts(); convo=!!cfg.keep; misses=0; confused=0; listen(false); }
-  function next(){ if (convo && !document.hidden) setTimeout(()=>{ if (convo && !listening && !speaking) listen(true); }, 250); }
+  function startTalking(){ unlockTts(); convo=!!cfg.handsFree; misses=0; confused=0; listen(false); }
+  // The pause before listening again gives the phone time to let go of the mic.
+  function next(){ if (convo && !document.hidden) setTimeout(()=>{ if (convo && !listening && !speaking) listen(true); }, 700); }
   function idleNote(t){ if (trip){ render(); said.textContent=t; } else setStatus("Tap and say your trip", t); }
 
+  // One listening turn. A phone can start the mic and then never deliver the words or never end the turn,
+  // which left the app saying "Listening…" while hearing nothing. So every turn has its own timers:
+  //   - nothing heard 9 seconds after the tap: the turn ends and says so;
+  //   - words heard but not finished: the words so far are used once they stop changing for 2 seconds;
+  //   - the phone ignores "stop": the turn is ended here 1.5 seconds later.
+  const NOTHING_MS = 9000, SETTLE_MS = 2000, FORCE_MS = 1500;
   function listen(auto){
     if (!SR){ $("typer").hidden=false; $("typed").focus(); setStatus("Voice isn’t available in this browser","Type below, or tap the mic on your keyboard."); return; }
     if (listening) return;
     locate();
     const gen = ++recGen;
     const r = rec = new SR(); r.lang=cfg.lang; r.interimResults=true; r.maxAlternatives=3; r.continuous=false;
-    let finalAlts=null, failed=null;
+    let finalAlts=null, interim=null, failed=null, ended=false, tNothing=0, tSettle=0, tForce=0;
+    const wrapUp = () => {
+      if (ended || gen!==recGen) return;
+      try{ r.stop(); }catch{}
+      clearTimeout(tForce);
+      tForce = setTimeout(() => { if (!ended){ try{ r.abort(); }catch{} finish(); } }, FORCE_MS);
+    };
+    listening = true;
+    tNothing = setTimeout(wrapUp, NOTHING_MS);
     r.onstart=()=>{
       if (gen!==recGen) return;
-      listening=true; talk.classList.add("on"); talk.setAttribute("aria-label","Stop listening");
+      talk.classList.add("on"); talk.setAttribute("aria-label","Stop listening");
       if (!trip) setStatus("Listening…","Say your trip"); else said.textContent="Listening…";
     };
     r.onresult=e=>{
-      if (gen!==recGen) return;
+      if (gen!==recGen || ended) return;
       const x=e.results[e.results.length-1];
       said.textContent="“"+x[0].transcript+"”";
-      if (x.isFinal) finalAlts=[...x].map(a=>a.transcript);
+      clearTimeout(tNothing); clearTimeout(tSettle);
+      if (x.isFinal){ finalAlts=[...x].map(a=>a.transcript); wrapUp(); }
+      else { interim=x[0].transcript; tSettle=setTimeout(wrapUp, SETTLE_MS); }
     };
     r.onerror=e=>{ failed=e.error; };
-    r.onend=()=>{
+    r.onend=()=>finish();
+    function finish(){
+      if (ended) return;
+      ended=true; clearTimeout(tNothing); clearTimeout(tSettle); clearTimeout(tForce);
       if (gen!==recGen) return;
       listening=false; talk.classList.remove("on"); talk.setAttribute("aria-label","Tap to talk");
-      if (finalAlts){ misses=0; handle(finalAlts); return; }
+      const words = finalAlts || (interim ? [interim] : null);
+      if (words){ misses=0; handle(words); return; }
       if (failed==="not-allowed" || failed==="service-not-allowed"){
         convo=false;
         // A phone may want a fresh tap before it listens again; a first refusal means the microphone is blocked.
@@ -932,17 +955,22 @@ const Extra = (() => {
       if (failed && failed!=="no-speech" && failed!=="aborted"){ convo=false; setStatus("Couldn’t listen just now","Tap and try again. ("+failed+")"); return; }
       if (convo && ++misses<2){ next(); return; }
       convo=false; misses=0;
-      if (trip) idleNote("Stopped listening. Tap the mic to talk.");
+      if (trip) idleNote(auto ? "Stopped listening. Tap the mic to talk." : "Didn’t hear anything. Tap the mic and try again.");
       else setStatus("Didn’t hear anything","Tap and try again.");
-    };
-    try{ r.start(); }catch(err){ convo=false; listening=false; render(); }
+    }
+    try{ r.start(); }
+    catch(err){ ended=true; clearTimeout(tNothing); convo=false; listening=false; idleNote("The mic didn’t start. Tap it again."); }
   }
+  // A tap while listening stops. Any other tap starts a fresh turn, cutting off a reply that is still being read out.
   talk.addEventListener("click",()=>{
-    if (listening || speaking || convo){ stopAll(); idleNote("Stopped. Tap the mic to talk."); }
-    else startTalking();
+    if (listening){ stopAll(); idleNote("Stopped. Tap the mic to talk."); return; }
+    stopAll();
+    startTalking();
   });
   document.addEventListener("visibilitychange",()=>{ if (document.hidden && (listening || speaking || convo)) stopAll(); });
   window.addEventListener("pagehide", stopAll);
+  // Coming back with the browser's Back button can bring the page back exactly as it was, mic state included.
+  window.addEventListener("pageshow", e=>{ if (e.persisted){ stopAll(); render(); } });
   $("typeInstead").addEventListener("click",()=>{ $("typer").hidden=false; $("typed").focus(); });
   $("typer").addEventListener("submit",e=>{e.preventDefault(); const v=$("typed").value.trim(); if(v){ $("typed").value=""; if (listening) stopAll(); handle([v]); } $("typed").blur();});
 
@@ -1097,7 +1125,7 @@ const Extra = (() => {
   if (cfg.useGps) locate();
   render();
   if (!cfg.home && !q){ toggleSettings(true); $("home").focus(); }
-  else if (q){ convo = !!(SR && cfg.keep && cfg.autoListen); handle([q]); }
+  else if (q){ convo = !!(SR && cfg.handsFree && cfg.autoListen); handle([q]); }
   else if (SR && cfg.autoListen) startTalking();
   else if (!SR) $("typer").hidden=false;
 })();
