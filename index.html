@@ -146,6 +146,7 @@ button,input,select{font:inherit;color:inherit}
     <label class="check"><input type="checkbox" id="useGps"> Use my location to pick the starting station</label>
     <button class="second" id="testVoice" type="button">Test the voice</button>
     <p class="help" id="voiceNote" aria-live="polite"></p>
+    <p class="help" id="voiceBy" hidden>Replies are spoken by an <a href="https://elevenlabs.io" target="_blank" rel="noopener">ElevenLabs</a> voice.</p>
     <button class="primary" id="closeSettings" type="button">Done</button>
   </section>
 
@@ -844,19 +845,84 @@ const Extra = (() => {
   });
 
   // ---------- talking back ----------
-  // Replies are read out with the phone's own voice. iPhones only let a page speak after a tap, so a tap on the mic
-  // also "unlocks" speech. Every reply is shown on screen too, so nothing is lost if the voice stays silent.
+  // Replies are read out by an ElevenLabs voice when VOICE_SERVER is set: our own small server (voice-server/worker.js)
+  // keeps the ElevenLabs key private and returns an MP3 for each reply. If that fails, the phone's own voice is used.
+  // iPhones only let a page play sound after a tap, so a tap on the mic also "unlocks" the player.
+  // Every reply is shown on screen too, so nothing is lost if the voice stays silent.
+  const VOICE_SERVER = "https://aqua-voice.ajjinxed.workers.dev/";  // the Worker's address; empty = phone voice only
+  const VOICE_CACHE = "aqt-voice-1";  // saved recordings; change the number when the voice changes
   const TTS = "speechSynthesis" in window ? window.speechSynthesis : null;
   let voice=null, sayId=0, speaking=false, lastSaid="", utter=null;
   function pickVoice(){ const vs=TTS.getVoices(); voice = vs.find(v=>/^en[-_]IN$/i.test(v.lang)) || vs.find(v=>/^en[-_]GB$/i.test(v.lang)) || vs.find(v=>/^en/i.test(v.lang)) || null; }
   if (TTS){ try{ pickVoice(); TTS.addEventListener("voiceschanged", pickVoice); }catch{} }
-  function unlockTts(){ if (TTS && cfg.talkBack){ try{ const u=new SpeechSynthesisUtterance(" "); u.volume=0; TTS.speak(u); }catch{} } }
+  const player = new Audio();
+  const SILENCE = (() => {   // 50 ms of silence, played from a tap to unlock the player
+    const n=400, b=new Uint8Array(44+n), v=new DataView(b.buffer), w=(o,s)=>[...s].forEach((c,i)=>b[o+i]=c.charCodeAt(0));
+    w(0,"RIFF"); v.setUint32(4,36+n,true); w(8,"WAVE"); w(12,"fmt "); v.setUint32(16,16,true); v.setUint16(20,1,true); v.setUint16(22,1,true);
+    v.setUint32(24,8000,true); v.setUint32(28,8000,true); v.setUint16(32,1,true); v.setUint16(34,8,true); w(36,"data"); v.setUint32(40,n,true); b.fill(128,44);
+    return URL.createObjectURL(new Blob([b],{type:"audio/wav"}));
+  })();
+  function unlockPlayer(){ try{ player.src=SILENCE; const p=player.play(); if (p) p.catch(()=>{}); }catch{} }
+  function unlockTts(){
+    if (!cfg.talkBack) return;
+    if (VOICE_SERVER){ unlockPlayer(); return; }
+    if (TTS){ try{ const u=new SpeechSynthesisUtterance(" "); u.volume=0; TTS.speak(u); }catch{} }
+  }
+  // The recording for one reply: from this visit, else from the phone's saved recordings, else from the voice server.
+  // Saved recordings mean a repeated reply costs no ElevenLabs credits.
+  const memo = new Map();
+  async function cloudAudio(text){
+    if (memo.has(text)) return memo.get(text);
+    const key = new Request(location.origin + location.pathname.replace(/[^/]*$/,"") + "__voice/" + encodeURIComponent(text));
+    let blob = null, store = null;
+    try{ store = await caches.open(VOICE_CACHE); const hit = await store.match(key); if (hit) blob = await hit.blob(); }catch{}
+    if (!blob){
+      const ctl = new AbortController(), t = setTimeout(()=>ctl.abort(), 7000);
+      let r;
+      try{ r = await fetch(VOICE_SERVER, {method:"POST", headers:{"Content-Type":"text/plain"}, body:JSON.stringify({text}), signal:ctl.signal}); }
+      catch(err){ throw new Error(err.name==="AbortError" ? "the voice server took too long" : "the voice server could not be reached"); }
+      finally{ clearTimeout(t); }
+      if (!r.ok){
+        let why = "the voice server answered " + r.status;
+        try{ const j = await r.json(); why = "ElevenLabs refused (" + [j.error, j.detail].filter(Boolean).join(": ") + ")"; }catch{}
+        throw new Error(why);
+      }
+      blob = await r.blob();
+      if (!blob.size) throw new Error("the recording was empty");
+      if (store) try{ await store.put(key, new Response(blob, {headers:{"Content-Type": blob.type || "audio/mpeg"}})); }catch{}
+    }
+    const url = URL.createObjectURL(blob); memo.set(text, url); return url;
+  }
+  // Plays one recording; settles when it ends, fails if the phone refuses to play it.
+  function playClip(url){
+    return new Promise((resolve, reject) => {
+      let settled = false, guard = setTimeout(()=>end(true), 30000);
+      const ended = () => end(true), failed = () => end(false);
+      const meta = () => { if (isFinite(player.duration)){ clearTimeout(guard); guard = setTimeout(()=>end(true), player.duration*1000 + 2000); } };
+      function end(ok){
+        if (settled) return; settled = true; clearTimeout(guard);
+        player.removeEventListener("ended", ended); player.removeEventListener("error", failed); player.removeEventListener("loadedmetadata", meta);
+        ok ? resolve() : reject(new Error("the phone would not play it"));
+      }
+      player.addEventListener("ended", ended); player.addEventListener("error", failed); player.addEventListener("loadedmetadata", meta);
+      player.src = url;
+      const p = player.play(); if (p) p.catch(failed);
+    });
+  }
   // Speaks, then calls `then` — unless the user stopped everything in the meantime.
   function speak(text, then){
     const my = ++sayId;
     lastSaid = text || lastSaid;
     const done = () => { if (my!==sayId) return; speaking=false; talk.classList.remove("speak"); if (then) then(); };
-    if (!cfg.talkBack || !TTS || !text){ setTimeout(done, 0); return; }
+    if (!cfg.talkBack || !text || (!VOICE_SERVER && !TTS)){ setTimeout(done, 0); return; }
+    speaking = true; talk.classList.add("speak");
+    if (!VOICE_SERVER){ phoneSay(text, my, done); return; }
+    cloudAudio(text)
+      .then(url => my===sayId ? playClip(url) : null)
+      .then(done, () => { if (my===sayId) phoneSay(text, my, done); });
+  }
+  function phoneSay(text, my, done){
+    if (!TTS){ done(); return; }
     try{ TTS.cancel(); }catch{}
     const u = utter = new SpeechSynthesisUtterance(text);   // kept in a variable so the browser does not drop it mid-sentence
     u.lang = "en-IN"; if (voice) u.voice = voice;
@@ -864,16 +930,27 @@ const Extra = (() => {
     const fin = () => { if (fired) return; fired = true; clearTimeout(guard); done(); };
     const guard = setTimeout(fin, 2500 + text.length*85);     // in case the browser never says it has finished
     u.onend = fin; u.onerror = fin;
-    speaking = true; talk.classList.add("speak");
     try{ TTS.speak(u); }catch{ fin(); }
     // A browser that refuses to speak (no tap yet) may stay silent without saying so; don't make the user wait.
     setTimeout(() => { if (!fired && !TTS.speaking && !TTS.pending) fin(); }, 1500);
   }
+  if (VOICE_SERVER) $("voiceBy").hidden = false;
 
-  // Settings → "Test the voice": speaks one sentence straight from a tap and reports what the phone did with it,
-  // so a silent reply can be traced to the phone (sound off, no voice) or to the mic being on just before.
+  // Settings → "Test the voice": plays one sentence straight from a tap and reports what happened,
+  // so a silent reply can be traced to the voice server, to the phone (sound off), or to the mic being on just before.
+  const TEST_LINE = "Hi, I'm your Aqua Line assistant. Tell me where you're going, and I'll get your tickets ready.";
   $("testVoice").addEventListener("click",()=>{
     const note=$("voiceNote");
+    if (VOICE_SERVER){
+      stopAll(); unlockPlayer();
+      const my = sayId, t0 = Date.now();
+      note.textContent = "Getting the ElevenLabs voice…";
+      cloudAudio(TEST_LINE)
+        .then(url => { if (my!==sayId) return; note.textContent = "Playing (it took "+((Date.now()-t0)/1000).toFixed(1)+" s to arrive)…"; return playClip(url); })
+        .then(() => { if (my===sayId) note.textContent = "Finished. If you heard nothing, turn the sound up and check the silent switch, then test again."; },
+              err => { if (my===sayId) note.textContent = "The ElevenLabs voice did not play: " + err.message + "."; });
+      return;
+    }
     if (!TTS){ note.textContent="This browser has no voice for replies."; return; }
     stopAll();
     const u=new SpeechSynthesisUtterance("This is the Aqua Ticket voice. If you can hear me, replies will work.");
@@ -895,6 +972,7 @@ const Extra = (() => {
     convo=false; recGen++; sayId++;
     if (rec) try{ rec.abort(); }catch{}
     if (TTS) try{ TTS.cancel(); }catch{}
+    try{ player.pause(); }catch{}
     listening=false; speaking=false; talk.classList.remove("on","speak"); talk.setAttribute("aria-label","Tap to talk");
   }
   function startTalking(){ unlockTts(); convo=!!cfg.handsFree; misses=0; confused=0; listen(false); }

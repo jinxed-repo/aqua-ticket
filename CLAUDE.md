@@ -8,6 +8,7 @@ A one-screen web app for Mumbai Metro Line 3 (the Aqua Line). The user speaks a 
 
 - `index.html`: the whole app. Plain HTML, CSS and JS, with no build step and no dependencies.
 - `manifest.webmanifest`, `icon-192.png`, `icon-512.png`: these let the app be added to a phone's home screen.
+- `voice-server/worker.js`: a Cloudflare Worker that turns one reply into speech with ElevenLabs, so the ElevenLabs key never sits in the public page. See "Reply voice" below.
 - `tests/engine-test.cjs`: run `node tests/engine-test.cjs`. It checks about 65 trip phrases, about 55 spoken commands, and the train-time sums, and exits 1 if any is wrong. Pass a phrase as an argument to see how that one phrase is understood. Add a check whenever a real phrase is misunderstood.
 
 ## How index.html is organised
@@ -60,6 +61,27 @@ A one-screen web app for Mumbai Metro Line 3 (the Aqua Line). The user speaks a 
 
 `https://wa.me/919873016836?text=Hi` opens the chat with "Hi" typed. The bot replies with a Buy Ticket link to a page on `transit.pelocal.net`. That link is issued per session and expires, and the page takes no trip details from its address, so the user picks the stations again there. It needs no login.
 
+## Reply voice
+
+- The phone's own voice (`speechSynthesis`) sounds robotic. On iPhone, web pages only get a fixed set of basic built-in voices; WebKit bug reports (2023–2025) say downloaded Enhanced/Premium voices often don't show up. Claude's API documents no voice output.
+- So replies can be spoken by **ElevenLabs** (chosen by Jinx on 23 Dec 2026). In `index.html`, `VOICE_SERVER` holds the Worker's address, `https://aqua-voice.ajjinxed.workers.dev/` (on Jinx's Cloudflare account). When it is empty, the app uses the phone voice as before. The Worker accepts only the GitHub Pages origin, so a local preview always falls back to the phone voice.
+  - `speak` → `cloudAudio(text)` posts `{"text": …}` as `text/plain`, so there is no CORS preflight, and gets an MP3. The MP3 goes through `playClip` on one reused `Audio` element. If anything fails, the phone voice (`phoneSay`) is used.
+  - Recordings are kept in the browser's Cache Storage (`aqt-voice-1`; bump the number when the voice changes), so a repeated reply costs no credits.
+  - iPhones need a tap before a page plays sound, so the mic tap (when "Read replies out loud" is on) and "Test the voice" first play 50 ms of silence on that element (`unlockPlayer`).
+  - "Test the voice" reports the server's reason when ElevenLabs refuses, for example `401: detected_unusual_activity`.
+- `voice-server/worker.js` settings, set in Cloudflare:
+  - `ELEVENLABS_API_KEY` (secret).
+  - `VOICE_ID` (optional; a stock voice is the default).
+  - `ALLOWED_ORIGINS` (optional; default `https://jinxed-repo.github.io`).
+  - It allows only those origins and texts of 300 characters or fewer, and uses `eleven_flash_v2_5` at `mp3_44100_64`. The Origin check stops other websites but not a script that fakes the header, which is why the key should have its own credit limit in ElevenLabs.
+- ElevenLabs facts, checked 23 Dec 2026:
+  - Free plan: 10,000 credits a month, for non-commercial use with attribution. The Settings panel shows "Replies are spoken by an ElevenLabs voice".
+  - Flash models cost 0.5–1 credit per character over the API.
+  - The free plan can be blocked with `detected_unusual_activity` when requests come from a shared or flagged IP address. Paid plans are not affected. On 23 Dec 2026 the first real request from the Worker worked on the free plan (200, about 9 s of MP3 in 2 s), but a block could still come later; "Test the voice" would show it.
+  - Starter is listed at $6 a month.
+  - The free plan has 3 Voice Design slots, so a custom Indian-English voice can be made there.
+- Testing without ElevenLabs: a local server can stand in for the Worker (return a WAV, or a 502 refusal). A copy of `worker.js` can be run in Node against a fake ElevenLabs `fetch`.
+
 ## Train times
 
 Checked on 12 Nov 2026. **The metro publishes no train-by-train timetable**, so the app cannot show an exact departure time for a station in the middle of the line.
@@ -75,4 +97,5 @@ Checked on 12 Nov 2026. **The metro publishes no train-by-train timetable**, so 
 - The app cannot pay and must never try to. Payment happens in ixigo or on the official WhatsApp page, in the user's UPI app, with the user's UPI PIN (the PIN for India's bank-to-bank payment system).
 - Do not call ixigo's or the WhatsApp page's private booking or payment systems from the app. Open their pages for the user instead. Booking through our own back end is only possible for a registered ticket seller on ONDC (the government's open network for ticket sellers).
 - Hosting must be https, otherwise the microphone and GPS are blocked. claude.ai artifact pages block the microphone, which is why the app lives on GitHub Pages at `https://jinxed-repo.github.io/aqua-ticket/`.
-- Keep it to a single file with no build step, so it stays easy to edit and host.
+- Keep it to a single file with no build step, so it stays easy to edit and host. (The voice server is separate and optional; the app works without it.)
+- Never put the ElevenLabs key, or any other key, in `index.html` or anywhere in this public repo. Jinx enters it in Cloudflare personally.
